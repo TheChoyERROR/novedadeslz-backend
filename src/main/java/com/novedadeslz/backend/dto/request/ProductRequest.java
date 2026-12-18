@@ -8,8 +8,7 @@ import java.util.List;
 
 /**
  * DTO para crear/actualizar productos
- * Nota: La imagen se envía como MultipartFile en el controller,
- * este DTO solo contiene los datos textuales del producto
+ * Los archivos nuevos se envían por multipart o mediante un lote firmado de Cloudinary.
  */
 @Data
 public class ProductRequest {
@@ -40,6 +39,8 @@ public class ProductRequest {
      * Si no se envian en update, se asume que se mantienen todas las actuales.
      */
     private List<String> imageUrls;
+
+    private ProductUploadBatch uploadBatch;
 
     /**
      * Permite quitar el video actual al editar el producto.

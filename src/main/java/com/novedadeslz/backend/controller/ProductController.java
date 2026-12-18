@@ -8,6 +8,7 @@ import com.novedadeslz.backend.dto.response.PageResponse;
 import com.novedadeslz.backend.dto.response.ProductResponse;
 import com.novedadeslz.backend.exception.BadRequestException;
 import com.novedadeslz.backend.service.ProductService;
+import com.novedadeslz.backend.service.ProductUploadService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -45,7 +46,19 @@ import java.util.Objects;
 public class ProductController {
 
     private final ProductService productService;
+    private final ProductUploadService productUploads;
     private final ObjectMapper objectMapper;
+
+    @PostMapping("/upload-signatures")
+    @PreAuthorize("hasRole('ADMIN')")
+    @SecurityRequirement(name = "bearerAuth")
+    @Operation(summary = "Firmar un lote de archivos para subir directamente a Cloudinary")
+    public ApiResponse<ProductUploadService.UploadPlan> signUploads(
+            @RequestParam int images,
+            @RequestParam boolean video,
+            @RequestParam(required = false) Long productId) {
+        return ApiResponse.success(productUploads.sign(images, video, productId));
+    }
 
     @GetMapping
     @Operation(summary = "Obtener todos los productos")
@@ -139,14 +152,12 @@ public class ProductController {
         List<MultipartFile> resolvedImages = resolveImages(images, image);
         log.info("Creando producto: {} imagenes, video={}",
                 resolvedImages.size(), video != null && !video.isEmpty());
-        log.debug("Payload de producto recibido: {}", productRequestJson);
 
         ProductRequest request;
         try {
             request = objectMapper.readValue(productRequestJson, ProductRequest.class);
         } catch (JsonProcessingException e) {
-            log.error("Error al procesar JSON: {}", productRequestJson, e);
-            throw new BadRequestException("Formato de JSON invalido: " + e.getMessage());
+            throw new BadRequestException("Formato de JSON inválido para crear el producto");
         }
 
         ProductResponse product = productService.createProduct(request, resolvedImages, video);
@@ -172,8 +183,7 @@ public class ProductController {
         try {
             request = objectMapper.readValue(productRequestJson, ProductRequest.class);
         } catch (JsonProcessingException e) {
-            log.error("Error al procesar JSON: {}", productRequestJson, e);
-            throw new BadRequestException("Formato de JSON invalido: " + e.getMessage());
+            throw new BadRequestException("Formato de JSON inválido para editar el producto");
         }
 
         ProductResponse product = productService.updateProduct(id, request, resolveImages(images, image), video);

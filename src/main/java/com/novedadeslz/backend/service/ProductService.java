@@ -1,6 +1,7 @@
 package com.novedadeslz.backend.service;
 
 import com.novedadeslz.backend.dto.request.ProductRequest;
+import com.novedadeslz.backend.dto.request.ProductUploadBatch;
 import com.novedadeslz.backend.dto.response.ProductResponse;
 import com.novedadeslz.backend.exception.ResourceNotFoundException;
 import com.novedadeslz.backend.model.Product;
@@ -29,13 +30,14 @@ import java.util.stream.Collectors;
 @Slf4j
 public class ProductService {
 
-    private static final int MAX_PRODUCT_IMAGES = 20;
+    static final int MAX_PRODUCT_IMAGES = 20;
     private static final int MAX_IMAGE_URL_STORAGE_LENGTH = 4000;
     private static final int MAX_VIDEO_URL_STORAGE_LENGTH = 500;
 
     private final ProductRepository productRepository;
     private final ModelMapper modelMapper;
     private final CloudinaryService cloudinaryService;
+    private final ProductUploadService directUploads;
     private final Validator validator;
 
     @Transactional
@@ -45,8 +47,7 @@ public class ProductService {
             MultipartFile video) {
         validateProductRequest(request);
 
-        List<String> imageUrls = uploadImages(images, true);
-        String videoUrl = uploadVideo(video);
+        var media = newMedia(null, request.getUploadBatch(), images, video, 0);
 
         try {
             Product product = Product.builder()
@@ -59,14 +60,14 @@ public class ProductService {
                     .active(true)
                     .build();
 
-            product.setImageUrls(imageUrls);
-            product.setVideoUrl(videoUrl);
+            product.setImageUrls(media.images());
+            product.setVideoUrl(media.video());
 
             Product savedProduct = productRepository.save(product);
             return mapToResponse(savedProduct);
         } catch (RuntimeException e) {
-            deleteImages(imageUrls);
-            deleteMedia(videoUrl);
+            deleteImages(media.images());
+            deleteMedia(media.video());
             throw e;
         }
     }
@@ -114,38 +115,12 @@ public class ProductService {
         List<String> previousImageUrls = product.getImageUrls();
         String previousVideoUrl = product.getVideoUrl();
         List<String> keptImageUrls = resolveKeptImageUrls(previousImageUrls, request.getImageUrls());
-        List<String> newImageUrls = List.of();
-        boolean hasNewImages = images != null && !images.isEmpty();
-        boolean hasNewVideo = video != null && !video.isEmpty();
+        var media = newMedia(id, request.getUploadBatch(), images, video, keptImageUrls.size());
         boolean removeVideo = Boolean.TRUE.equals(request.getRemoveVideo());
-
-        if (keptImageUrls.isEmpty() && !hasNewImages) {
-            throw new IllegalArgumentException("El producto debe conservar al menos una imagen");
-        }
-
-        if (keptImageUrls.size() + countValidImages(images) > MAX_PRODUCT_IMAGES) {
-            throw new IllegalArgumentException(
-                    "Solo se permiten hasta " + MAX_PRODUCT_IMAGES + " imagenes por producto"
-            );
-        }
-
-        if (hasNewImages) {
-            newImageUrls = uploadImages(images, false);
-        }
-
-        String finalVideoUrl = previousVideoUrl;
-        String uploadedVideoUrl = null;
-        if (removeVideo) {
-            finalVideoUrl = null;
-        }
-
-        if (hasNewVideo) {
-            uploadedVideoUrl = uploadVideo(video);
-            finalVideoUrl = uploadedVideoUrl;
-        }
+        String finalVideoUrl = media.video() != null ? media.video() : (removeVideo ? null : previousVideoUrl);
 
         List<String> finalImageUrls = new ArrayList<>(keptImageUrls);
-        finalImageUrls.addAll(newImageUrls);
+        finalImageUrls.addAll(media.images());
         ensureImageGalleryFitsStorage(finalImageUrls);
         product.setImageUrls(finalImageUrls);
         ensureVideoFitsStorage(finalVideoUrl);
@@ -165,18 +140,14 @@ public class ProductService {
                     .filter(previousUrl -> !keptImageUrls.contains(previousUrl))
                     .toList());
 
-            if ((removeVideo || hasNewVideo) && previousVideoUrl != null && !previousVideoUrl.equals(finalVideoUrl)) {
+            if (previousVideoUrl != null && !previousVideoUrl.equals(finalVideoUrl)) {
                 deleteMedia(previousVideoUrl);
             }
 
             return mapToResponse(updatedProduct);
         } catch (RuntimeException e) {
-            if (hasNewImages) {
-                deleteImages(newImageUrls);
-            }
-            if (uploadedVideoUrl != null) {
-                deleteMedia(uploadedVideoUrl);
-            }
+            deleteImages(media.images());
+            deleteMedia(media.video());
             throw e;
         }
     }
@@ -217,23 +188,33 @@ public class ProductService {
         }
     }
 
-    private List<String> uploadImages(List<MultipartFile> images, boolean required) {
+    private ProductUploadService.Media newMedia(Long productId, ProductUploadBatch batch,
+            List<MultipartFile> images, MultipartFile video, int keptImages) {
         List<MultipartFile> validImages = images == null
                 ? List.of()
                 : images.stream()
                         .filter(image -> image != null && !image.isEmpty())
                         .toList();
 
-        if (required && validImages.isEmpty()) {
-            throw new IllegalArgumentException("Selecciona al menos una imagen para el producto");
+        if (batch != null && (!validImages.isEmpty() || (video != null && !video.isEmpty()))) {
+            throw new IllegalArgumentException("No combines un lote firmado con archivos multipart");
         }
-
-        if (validImages.size() > MAX_PRODUCT_IMAGES) {
+        int newCount = batch != null ? batch.imageCount() : validImages.size();
+        if (keptImages == 0 && newCount == 0) {
+            throw new IllegalArgumentException("El producto debe tener al menos una imagen");
+        }
+        if (newCount < 0 || newCount > MAX_PRODUCT_IMAGES - keptImages) {
             throw new IllegalArgumentException(
                     "Solo se permiten hasta " + MAX_PRODUCT_IMAGES + " imagenes por producto"
             );
         }
 
+        if (batch != null) {
+            var media = directUploads.resolve(batch, productId);
+            ensureImageGalleryFitsStorage(media.images());
+            ensureVideoFitsStorage(media.video());
+            return media;
+        }
         List<String> uploadedImageUrls = new ArrayList<>();
 
         try {
@@ -242,7 +223,7 @@ public class ProductService {
                 ensureImageGalleryFitsStorage(uploadedImageUrls);
             }
 
-            return List.copyOf(uploadedImageUrls);
+            return new ProductUploadService.Media(List.copyOf(uploadedImageUrls), uploadVideo(video));
         } catch (IOException e) {
             deleteImages(uploadedImageUrls);
             log.error("Error al subir imagenes a Cloudinary: {}", e.getMessage());
@@ -251,15 +232,6 @@ public class ProductService {
             deleteImages(uploadedImageUrls);
             throw e;
         }
-    }
-
-    private int countValidImages(List<MultipartFile> images) {
-        return images == null
-                ? 0
-                : (int) images.stream()
-                        .filter(Objects::nonNull)
-                        .filter(image -> !image.isEmpty())
-                        .count();
     }
 
     private List<String> resolveKeptImageUrls(List<String> previousImageUrls, List<String> requestedImageUrls) {

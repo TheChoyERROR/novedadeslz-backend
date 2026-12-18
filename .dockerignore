@@ -5,3 +5,8 @@ target
 uploads
 .env
 *.log
+
+.aws-sam
+**/.aws-sam
+.env.*
+**/.env*

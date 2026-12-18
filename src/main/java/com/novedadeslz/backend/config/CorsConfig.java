@@ -7,6 +7,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import java.net.URI;
 import java.util.Arrays;
 import java.util.List;
 
@@ -21,7 +22,7 @@ public class CorsConfig {
         CorsConfiguration configuration = new CorsConfiguration();
 
         // Configurar orígenes permitidos
-        configuration.setAllowedOrigins(Arrays.asList(allowedOrigins.split(",")));
+        configuration.setAllowedOrigins(parseOrigins(allowedOrigins));
 
         // Métodos HTTP permitidos
         configuration.setAllowedMethods(Arrays.asList(
@@ -49,5 +50,23 @@ public class CorsConfig {
         source.registerCorsConfiguration("/**", configuration);
 
         return source;
+    }
+
+    static List<String> parseOrigins(String origins) {
+        return Arrays.stream(origins.split(","))
+                .map(String::strip)
+                .filter(origin -> !origin.isEmpty())
+                .map(origin -> {
+                    URI uri = URI.create(origin);
+                    if (!("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+                            || uri.getHost() == null || uri.getUserInfo() != null
+                            || uri.getPort() > 65535 || uri.getQuery() != null || uri.getFragment() != null
+                            || !(uri.getPath().isEmpty() || "/".equals(uri.getPath()))) {
+                        throw new IllegalArgumentException("CORS_ALLOWED_ORIGINS requiere origenes HTTP(S) sin rutas");
+                    }
+                    return uri.getScheme() + "://" + uri.getRawAuthority();
+                })
+                .distinct()
+                .toList();
     }
 }

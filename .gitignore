@@ -37,3 +37,8 @@ build/
 
 ### Local uploads ###
 uploads/
+
+# Archivos locales de AWS SAM
+.aws-sam/
+.env.*
+!.env.example

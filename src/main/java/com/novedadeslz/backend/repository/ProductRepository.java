@@ -14,6 +14,8 @@ import java.util.List;
 @Repository
 public interface ProductRepository extends JpaRepository<Product, Long> {
 
+    boolean existsByImageUrlContainingOrVideoUrlContaining(String imageBatch, String videoBatch);
+
     Page<Product> findByActiveTrue(Pageable pageable);
 
     Page<Product> findByCategoryAndActiveTrue(String category, Pageable pageable);

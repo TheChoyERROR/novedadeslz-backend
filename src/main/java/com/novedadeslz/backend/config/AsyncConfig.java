@@ -3,6 +3,7 @@ package com.novedadeslz.backend.config;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -16,8 +17,12 @@ import java.util.concurrent.Executor;
  * tareas solo esperan por una API externa. Si el proveedor se cae, preferimos descartar
  * notificaciones (el admin las puede reenviar desde el panel) antes que acumular tareas hasta
  * quedarnos sin memoria.
+ *
+ * <p>Lambda puede congelar la JVM al terminar la invocacion. Alli el listener de WhatsApp se
+ * ejecuta en el hilo de la peticion y la limpieza la inicia una funcion separada.
  */
 @Configuration
+@Profile("!lambda")
 @EnableAsync
 @EnableScheduling
 @Slf4j

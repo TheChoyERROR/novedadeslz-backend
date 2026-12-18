@@ -1,5 +1,6 @@
 package com.novedadeslz.backend.config;
 
+import com.novedadeslz.backend.controller.LambdaCleanupController;
 import com.novedadeslz.backend.security.JwtAuthenticationFilter;
 import com.novedadeslz.backend.security.RateLimitFilter;
 import lombok.RequiredArgsConstructor;
@@ -61,14 +62,28 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain filterChain(HttpSecurity http,
+            ObjectProvider<LambdaCleanupController> cleanupController) throws Exception {
         http
             .csrf(AbstractHttpConfigurer::disable)
-            .cors(cors -> cors.configurationSource(corsConfigurationSource))
             .sessionManagement(session ->
                 session.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
-            )
+            );
+
+        // La funcion privada recibe el evento de EventBridge y el sondeo del adaptador.
+        // No publica la tienda ni admite las rutas administrativas.
+        if (cleanupController.getIfAvailable() != null) {
+            return http.authorizeHttpRequests(auth -> auth
+                    .requestMatchers(HttpMethod.POST, "/events").permitAll()
+                    .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/liveness").permitAll()
+                    .anyRequest().denyAll()
+            ).build();
+        }
+
+        http
+            .cors(cors -> cors.configurationSource(corsConfigurationSource))
             .authorizeHttpRequests(auth -> auth
+                .requestMatchers("/events", "/events/**").denyAll()
                 // Endpoints públicos.
                 // Ojo: "público" aquí significa "sin sesión", no "sin autorización". Los endpoints
                 // de pedido validan el token del pedido dentro de OrderService.

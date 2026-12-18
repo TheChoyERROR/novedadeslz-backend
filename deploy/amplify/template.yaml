@@ -1,0 +1,188 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Novedades LZ - API Spring Boot y limpieza de pedidos para Amplify Gen 3 con Oracle externo
+
+Parameters:
+  AppOrigin:
+    Type: String
+    Description: Origen HTTPS exacto del frontend, sin barra final
+    AllowedPattern: 'https://[A-Za-z0-9.-]+'
+  AdditionalCorsOrigin:
+    Type: String
+    Description: Segundo origen HTTPS de la tienda, sin barra final, si se conserva el dominio de Amplify
+    Default: ''
+    AllowedPattern: '(|https://[A-Za-z0-9.-]+)'
+  SecretName:
+    Type: String
+    Description: Nombre del secreto JSON de este entorno en Secrets Manager
+    AllowedPattern: '[a-zA-Z0-9/_+=.@-]+'
+  OracleWalletArn:
+    Type: String
+    Default: ''
+    Description: ARN exacto del secreto de certificados JKS para Oracle con mTLS
+    AllowedPattern: '(|arn:aws:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[a-zA-Z0-9/_+=.@-]+)'
+  ApiOrigin:
+    Type: String
+    Default: ''
+    Description: URL de la API sin /api ni barra final, requerida para activar WhatsApp
+    AllowedPattern: '(|https://[A-Za-z0-9.-]+)'
+  WhatsAppProvider:
+    Type: String
+    Default: none
+    AllowedValues: [none, callmebot, meta]
+  EnableOcr:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+  EnableCleanup:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+  PrivateSubnets:
+    Type: String
+    Default: ''
+    Description: Subredes privadas de salida a Oracle y servicios externos, separadas por comas
+    AllowedPattern: '(|subnet-[0-9a-f]+(,subnet-[0-9a-f]+)*)'
+  SecurityGroup:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|sg-([0-9a-f]{8}|[0-9a-f]{17}))'
+  ApiConcurrency:
+    Type: Number
+    Default: 3
+    MinValue: 0
+    Description: Concurrencia reservada para la API. Usar 0 solo con una cuota regional baja compatible con Oracle.
+
+Rules:
+  NetworkPair:
+    Assertions:
+      - Assert: !Or
+          - !And [!Equals [!Ref PrivateSubnets, ''], !Equals [!Ref SecurityGroup, '']]
+          - !And [!Not [!Equals [!Ref PrivateSubnets, '']], !Not [!Equals [!Ref SecurityGroup, '']]]
+        AssertDescription: Configura PrivateSubnets y SecurityGroup juntos.
+  ApprovalLinks:
+    RuleCondition: !Not [!Equals [!Ref WhatsAppProvider, none]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ApiOrigin, '']]
+        AssertDescription: Configura ApiOrigin para los enlaces de aprobacion.
+
+Conditions:
+  HasAdditionalCorsOrigin: !Not [!Equals [!Ref AdditionalCorsOrigin, '']]
+  UseOracleWallet: !Not [!Equals [!Ref OracleWalletArn, '']]
+  InVpc: !And [!Not [!Equals [!Ref PrivateSubnets, '']], !Not [!Equals [!Ref SecurityGroup, '']]]
+  SendMessages: !Not [!Equals [!Ref WhatsAppProvider, none]]
+  UseMeta: !Equals [!Ref WhatsAppProvider, meta]
+  UseCallMeBot: !Equals [!Ref WhatsAppProvider, callmebot]
+  UseOcr: !Equals [!Ref EnableOcr, 'true']
+  RunCleanup: !Equals [!Ref EnableCleanup, 'true']
+  ReserveConcurrency: !Not [!Equals [!Ref ApiConcurrency, '0']]
+
+Globals:
+  Function:
+    Architectures: [x86_64]
+    MemorySize: 2048
+    Timeout: 90
+    VpcConfig: !If
+      - InVpc
+      - SubnetIds: !Split [',', !Ref PrivateSubnets]
+        SecurityGroupIds: [!Ref SecurityGroup]
+      - !Ref AWS::NoValue
+    Environment:
+      Variables:
+        SPRING_PROFILES_ACTIVE: lambda
+        MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true'
+        DB_URL: !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:DB_URL}}'
+        DB_USERNAME: !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:DB_USERNAME}}'
+        DB_PASSWORD: !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:DB_PASSWORD}}'
+        ORACLE_WALLET_SECRET_ARN: !If [UseOracleWallet, !Ref OracleWalletArn, !Ref AWS::NoValue]
+        JWT_SECRET: !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:JWT_SECRET}}'
+        DB_POOL_SIZE: '2'
+        DB_MIN_IDLE: '0'
+        FLYWAY_ENABLED: 'false'
+        APP_BOOTSTRAP_ADMIN_ENABLED: 'false'
+        WHATSAPP_NOTIFICATIONS_ENABLED: 'false'
+
+Resources:
+  StoreApi:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../..
+      Dockerfile: deploy/amplify/Dockerfile
+      DockerTag: api
+    Properties:
+      PackageType: Image
+      Policies:
+        - !If
+          - UseOracleWallet
+          - Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref OracleWalletArn
+          - !Ref AWS::NoValue
+      ReservedConcurrentExecutions: !If [ReserveConcurrency, !Ref ApiConcurrency, !Ref AWS::NoValue]
+      # La tienda y el catálogo son públicos. Spring controla JWT, roles y CORS.
+      FunctionUrlConfig:
+        AuthType: NONE
+      Environment:
+        Variables:
+          APP_LAMBDA_TASK: api
+          CORS_ALLOWED_ORIGINS: !If
+            - HasAdditionalCorsOrigin
+            - !Sub '${AppOrigin},${AdditionalCorsOrigin}'
+            - !Ref AppOrigin
+          APP_ADMIN_ORDERS_URL: !Sub '${AppOrigin}/admin/orders'
+          APP_PUBLIC_BASE_URL: !Ref ApiOrigin
+          CLOUDINARY_CLOUD_NAME: !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:CLOUDINARY_CLOUD_NAME}}'
+          CLOUDINARY_API_KEY: !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:CLOUDINARY_API_KEY}}'
+          CLOUDINARY_API_SECRET: !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:CLOUDINARY_API_SECRET}}'
+          OCR_SPACE_API_KEY: !If [UseOcr, !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:OCR_SPACE_API_KEY}}', '']
+          WHATSAPP_NOTIFICATIONS_ENABLED: !If [SendMessages, 'true', 'false']
+          WHATSAPP_PROVIDER: !Ref WhatsAppProvider
+          WHATSAPP_ADMIN_PHONE: !If [SendMessages, !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:WHATSAPP_ADMIN_PHONE}}', '']
+          WHATSAPP_CALLMEBOT_API_KEY: !If [UseCallMeBot, !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:WHATSAPP_CALLMEBOT_API_KEY}}', '']
+          WHATSAPP_CLOUD_API_ACCESS_TOKEN: !If [UseMeta, !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:WHATSAPP_CLOUD_API_ACCESS_TOKEN}}', '']
+          WHATSAPP_CLOUD_API_PHONE_NUMBER_ID: !If [UseMeta, !Sub '{{resolve:secretsmanager:${SecretName}:SecretString:WHATSAPP_CLOUD_API_PHONE_NUMBER_ID}}', '']
+
+  StockCleanup:
+    Type: AWS::Serverless::Function
+    Metadata:
+      DockerContext: ../..
+      Dockerfile: deploy/amplify/Dockerfile
+      DockerTag: cleanup
+    Properties:
+      PackageType: Image
+      Policies:
+        - !If
+          - UseOracleWallet
+          - Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref OracleWalletArn
+          - !Ref AWS::NoValue
+      ReservedConcurrentExecutions: !If [ReserveConcurrency, 1, !Ref AWS::NoValue]
+      Timeout: 300
+      Environment:
+        Variables:
+          APP_LAMBDA_TASK: cleanup
+          AWS_LWA_PASS_THROUGH_PATH: /events
+          AWS_LWA_ERROR_STATUS_CODES: 400-599
+      Events:
+        Hourly:
+          Type: ScheduleV2
+          Properties:
+            OmitName: true
+            ScheduleExpression: rate(1 hour)
+            State: !If [RunCleanup, ENABLED, DISABLED]
+            Input: '{"task":"cleanup"}'
+            FlexibleTimeWindow:
+              Mode: 'OFF'
+
+Outputs:
+  ApiOrigin:
+    Description: Origen de la API sin barra final
+    Value: !Join ['', ['https://', !Select [2, !Split ['/', !GetAtt StoreApiUrl.FunctionUrl]]]]
+  ApiBaseUrl:
+    Description: Valor de API_BASE_URL y NEXT_PUBLIC_API_BASE_URL para el frontend
+    Value: !Join ['', [!GetAtt StoreApiUrl.FunctionUrl, api]]
+  CleanupFunction:
+    Value: !Ref StockCleanup
